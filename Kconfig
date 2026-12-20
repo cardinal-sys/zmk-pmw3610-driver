@@ -15,6 +15,13 @@ menuconfig PMW3610_ALT
 
 if PMW3610_ALT
 
+config PMW3610_ALT_HEALTH_CHECK_MS
+    int "Sensor health check period in ms (0 = disabled)"
+    default 0
+    help
+      Periodically read back a configured register and re-initialize the
+      sensor if it was lost.
+
 config INPUT_PMW3610_INIT_PRIORITY
     int "PMW3610 initialization priority"
     default INPUT_INIT_PRIORITY

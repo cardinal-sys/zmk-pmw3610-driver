@@ -22,6 +22,12 @@ struct pixart_data {
     bool                         ready;
     int                          err;
 
+    /* 〈Sensor Heartbeat〉 */
+    struct k_work_delayable      health_work;
+    uint8_t                      health_ref;    /* 初期化直後の RUN_DOWNSHIFT */
+    uint8_t                      health_fails;
+    uint32_t                     health_revivals;
+
     /* scroll mode accumulation */
     int32_t                      scroll_dx;
     int32_t                      scroll_dy;

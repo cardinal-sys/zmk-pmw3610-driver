@@ -372,6 +372,50 @@ static int pmw3610_async_init_configure(const struct device *dev) {
     return err;
 }
 
+//////// 〈Sensor Heartbeat〉////////
+
+/* 設定済みのレジスタを定期的に読み返し、値が変わった (センサーが勝手にリセットした) か
+ * 読めなくなったら、起動時と同じ手順で初期化し直す。 */
+static void pmw3610_health_start(const struct device *dev) {
+#if CONFIG_PMW3610_ALT_HEALTH_CHECK_MS > 0
+    struct pixart_data *data = dev->data;
+
+    data->health_fails = 0;
+    if (pmw3610_read_reg(dev, PMW3610_REG_RUN_DOWNSHIFT, &data->health_ref)) {
+        LOG_ERR("Health check disabled: can't read reference");
+        return;
+    }
+    k_work_schedule(&data->health_work, K_MSEC(CONFIG_PMW3610_ALT_HEALTH_CHECK_MS));
+#endif
+}
+
+#if CONFIG_PMW3610_ALT_HEALTH_CHECK_MS > 0
+static void pmw3610_health_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct pixart_data *data = CONTAINER_OF(dwork, struct pixart_data, health_work);
+    const struct device *dev = data->dev;
+    const struct pixart_config *config = dev->config;
+    uint8_t value = 0;
+
+    int err = pmw3610_read_reg(dev, PMW3610_REG_RUN_DOWNSHIFT, &value);
+    if (!err && value == data->health_ref) {
+        data->health_fails = 0;
+    } else if (++data->health_fails >= 2) {
+        data->health_revivals++;
+        LOG_WRN("Sensor lost (err %d, 0x%x != 0x%x), re-init #%u", err, value,
+                data->health_ref, data->health_revivals);
+        pmw3610_set_interrupt(dev, false);
+        data->ready = false;
+        data->sw_smart_flag = false;
+        data->current_cpi = config->cpi;
+        data->async_init_step = 0;
+        k_work_schedule(&data->init_work, K_MSEC(async_init_delay[0]));
+        return; /* 初期化が終われば pmw3610_health_start() が再開する */
+    }
+    k_work_schedule(&data->health_work, K_MSEC(CONFIG_PMW3610_ALT_HEALTH_CHECK_MS));
+}
+#endif
+
 static void pmw3610_async_init(struct k_work *work) {
     struct k_work_delayable *work2 = (struct k_work_delayable *)work;
     struct pixart_data *data = CONTAINER_OF(work2, struct pixart_data, init_work);
@@ -388,6 +432,7 @@ static void pmw3610_async_init(struct k_work *work) {
             data->ready = true;
             LOG_INF("PMW3610 initialized");
             pmw3610_set_interrupt(dev, true);
+            pmw3610_health_start(dev);
         } else {
             k_work_schedule(&data->init_work, K_MSEC(async_init_delay[data->async_init_step]));
         }
@@ -1311,7 +1356,10 @@ static void pmw3610_work_callback(struct k_work *work) {
     struct pixart_data *data = CONTAINER_OF(work, struct pixart_data, trigger_work);
     const struct device *dev = data->dev;
     pmw3610_report_data(dev);
-    pmw3610_set_interrupt(dev, true);
+    /* 再初期化中は割り込みを戻さない (レベル割り込みが回り続けるのを防ぐ) */
+    if (data->ready) {
+        pmw3610_set_interrupt(dev, true);
+    }
 }
 
 static int pmw3610_init_irq(const struct device *dev) {
@@ -1395,6 +1443,9 @@ static int pmw3610_init(const struct device *dev) {
     }
 
     k_work_init_delayable(&data->init_work, pmw3610_async_init);
+#if CONFIG_PMW3610_ALT_HEALTH_CHECK_MS > 0
+    k_work_init_delayable(&data->health_work, pmw3610_health_work_handler);
+#endif
     k_work_schedule(&data->init_work, K_MSEC(async_init_delay[data->async_init_step]));
 
     return err;
